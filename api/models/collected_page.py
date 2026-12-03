@@ -1,4 +1,4 @@
-from initiate_database import *
+from .initiate_database import *
 import binascii
 import bcrypt
 import os
@@ -16,7 +16,7 @@ class CollectedPage(Base):
         self.generate_injection_id()
 
     def generate_injection_id( self ):
-        self.id = binascii.hexlify(os.urandom(50))
+        self.id = binascii.hexlify(os.urandom(50)).decode( 'utf-8' )
 
     def to_dict( self ):
         exposed_attributes = [ "uri", "id", "page_html", "timestamp" ]

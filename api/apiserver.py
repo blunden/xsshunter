@@ -7,12 +7,12 @@ import dns.resolver
 import tornado.web
 import logging
 import binascii
-import unirest
-import urllib
 import copy
 import json
+import threading
 import time
 import yaml
+import requests
 import sys
 import os
 import io
@@ -32,7 +32,7 @@ try:
     with open( '../config.yaml', 'r' ) as f:
         settings = yaml.safe_load( f )
 except IOError:
-    print "Error reading config.yaml, have you created one? (Hint: Try running ./generate_config.py)"
+    print("Error reading config.yaml, have you created one? (Hint: Try running ./generate_config.py)")
     exit()
 
 CSRF_EXEMPT_ENDPOINTS = [ "/api/contactus", "/api/register", "/", "/api/login", "/health", "/favicon.ico", "/page_callback", "/api/record_injection" ]
@@ -74,7 +74,7 @@ class BaseHandler(tornado.web.RequestHandler):
     def logit( self, message, message_type="info" ):
         user_id = self.get_secure_cookie( "user" )
         if user_id != None:
-            user = session.query( User ).filter_by( id=user_id ).first()
+            user = session.query( User ).filter_by( id=user_id.decode( 'utf-8' ) ).first()
             if user != None:
                 message = "[" + user.username + "]" + message
 
@@ -109,6 +109,8 @@ class BaseHandler(tornado.web.RequestHandler):
         if csrf_token == None:
             return True
 
+        csrf_token = csrf_token.decode( 'utf-8' )
+
         if self.request.headers.get( 'X-CSRF-Token' ) == csrf_token:
             return True
 
@@ -137,7 +139,8 @@ class BaseHandler(tornado.web.RequestHandler):
         user_id = self.get_secure_cookie( "user" )
         if user_id == None:
             self.error( "You must be authenticated to perform this action!" )
-        return session.query( User ).filter_by( id=user_id ).first()
+            return None
+        return session.query( User ).filter_by( id=user_id.decode( 'utf-8' ) ).first()
 
     def get_user_from_subdomain( self ):
         domain = self.request.headers.get( 'Host' )
@@ -155,7 +158,7 @@ def data_uri_to_file( data_uri ):
     return f
 
 def pprint( input_dict ):
-    print json.dumps(input_dict, sort_keys=True, indent=4, separators=(',', ': '))
+    print(json.dumps(input_dict, sort_keys=True, indent=4, separators=(',', ': ')))
 
 class GetXSSPayloadFiresHandler(BaseHandler):
     """
@@ -188,24 +191,23 @@ class GetXSSPayloadFiresHandler(BaseHandler):
         self.write( json.dumps( return_dict ) )
 
 def upload_screenshot( base64_screenshot_data_uri ):
-    screenshot_filename = "uploads/xsshunter_screenshot_" + binascii.hexlify( os.urandom( 100 ) ) + ".png"
+    screenshot_filename = "uploads/xsshunter_screenshot_" + binascii.hexlify( os.urandom( 100 ) ).decode( 'utf-8' ) + ".png"
     screenshot_file_handler = data_uri_to_file( base64_screenshot_data_uri )
-    local_file_handler = open( screenshot_filename, "w" ) # Async IO http://stackoverflow.com/a/13644499/1195812
-    local_file_handler.write( screenshot_file_handler.read() )
-    local_file_handler.close()
+    with open(screenshot_filename, "wb") as local_file_handler:
+        local_file_handler.write(screenshot_file_handler.read())
     return screenshot_filename
 
 def record_callback_in_database( callback_data, request_handler ):
     screenshot_file_path = upload_screenshot( callback_data["screenshot"] )
 
-    injection = Injection( vulnerable_page=callback_data["uri"].encode("utf-8"),
-        victim_ip=callback_data["ip"].encode("utf-8"),
-        referer=callback_data["referrer"].encode("utf-8"),
-        user_agent=callback_data["user-agent"].encode("utf-8"),
-        cookies=callback_data["cookies"].encode("utf-8"),
-        dom=callback_data["dom"].encode("utf-8"),
-        origin=callback_data["origin"].encode("utf-8"),
-        screenshot=screenshot_file_path.encode("utf-8"),
+    injection = Injection( vulnerable_page=callback_data["uri"],
+        victim_ip=callback_data["ip"],
+        referer=callback_data["referrer"],
+        user_agent=callback_data["user-agent"],
+        cookies=callback_data["cookies"],
+        dom=callback_data["dom"],
+        origin=callback_data["origin"],
+        screenshot=screenshot_file_path,
         injection_timestamp=int(time.time()),
         browser_time=int(callback_data["browser-time"])
     )
@@ -228,7 +230,7 @@ def record_callback_in_database( callback_data, request_handler ):
     return injection
 
 def email_sent_callback( response ):
-    print response.body
+    print(response.text)
 
 def mailgun_api_url( region ):
     if region.lower() == "eu":
@@ -236,22 +238,33 @@ def mailgun_api_url( region ):
     else:
         return "https://api.mailgun.net/v3/"
 
-def send_email( to, subject, body, attachment_file, body_type="html" ):
+def send_email(to, subject, body, attachment_file, body_type="html"):
     if body_type == "html":
-        body += "<br /><img src=\"https://api." + settings["domain"] + "/" + attachment_file.encode( "utf-8" ) + "\" />" # I'm so sorry.
+        body += f'<br /><img src="https://api.{settings["domain"]}/{attachment_file}" />'
 
+    # requests automatically form-encodes the `data` dictionary
     email_data = {
-        "from": urllib.quote_plus( settings["email_from"] ),
-        "to": urllib.quote_plus( to ),
-        "subject": urllib.quote_plus( subject ),
-        body_type: urllib.quote_plus( body ),
+        "from": settings["email_from"],
+        "to": to,
+        "subject": subject,
+        body_type: body,
     }
 
-    thread = unirest.post( mailgun_api_url( settings["mailgun_api_region"] ) + settings["mailgun_sending_domain"] + "/messages",
+    url = f'{mailgun_api_url(settings["mailgun_api_region"])}{settings["mailgun_sending_domain"]}/messages'
+
+    def _send_async():
+        response = requests.post(
+            url,
             headers={"Accept": "application/json"},
-            params=email_data,
-            auth=("api", settings["mailgun_api_key"] ),
-            callback=email_sent_callback)
+            data=email_data,
+            auth=("api", settings["mailgun_api_key"]),
+        )
+        if email_sent_callback:
+            email_sent_callback(response)
+
+    thread = threading.Thread(target=_send_async)
+    thread.start()
+    return thread
 
 def send_javascript_pgp_encrypted_callback_message( email_data, email ):
     return send_email( email, "[XSS Hunter] XSS Payload Message (PGP Encrypted)", email_data, False, "text" )
@@ -261,7 +274,7 @@ def send_javascript_callback_message( email, injection_db_record ):
 
     injection_data = injection_db_record.get_injection_blob()
 
-    email_html = loader.load( "xss_email_template.htm" ).generate( injection_data=injection_data, domain=settings["domain"] )
+    email_html = loader.load( "xss_email_template.htm" ).generate( injection_data=injection_data, domain=settings["domain"] ).decode( 'utf-8')
     return send_email( email, "[XSS Hunter] XSS Payload Fired On " + injection_data['vulnerable_page'], email_html, injection_db_record.screenshot )
 
 class UserInformationHandler(BaseHandler):
@@ -283,7 +296,7 @@ class UserInformationHandler(BaseHandler):
         allowed_attributes = ["pgp_key", "full_name", "email", "password", "email_enabled", "chainload_uri", "page_collection_paths_list" ]
         invalid_attribute_list = []
         tmp_domain = user.domain
-        for key, value in user_data.iteritems():
+        for key, value in user_data.items():
             if key in allowed_attributes:
                 return_data = user.set_attribute( key, user_data.get( key ) )
                 if return_data != True:
@@ -305,7 +318,7 @@ class UserInformationHandler(BaseHandler):
 def authenticate_user( request_handler, in_username ):
     user = session.query( User ).filter_by( username=in_username ).first()
 
-    csrf_token = binascii.hexlify( os.urandom( 50 ) )
+    csrf_token = binascii.hexlify( os.urandom( 50 ) ).decode( 'utf-8')
     request_handler.set_secure_cookie( "user", user.id, httponly=True )
     request_handler.set_secure_cookie( "csrf", csrf_token, httponly=True )
     request_handler.write(json.dumps({
@@ -329,7 +342,7 @@ class RegisterHandler(BaseHandler):
             self.write( json.dumps( return_dict ) )
             return
 
-	domain = user_data.get( "domain" )
+        domain = user_data.get( "domain" )
         if session.query( User ).filter_by( domain=domain ).first() or domain in FORBIDDEN_SUBDOMAINS:
             return_dict = {
                 "success": False,
@@ -343,7 +356,7 @@ class RegisterHandler(BaseHandler):
         return_dict = {}
         allowed_attributes = ["pgp_key", "full_name", "domain", "email", "password", "username", "email_enabled" ]
         invalid_attribute_list = []
-        for key, value in user_data.iteritems():
+        for key, value in user_data.items():
             if key in allowed_attributes:
                 return_data = new_user.set_attribute( key, user_data.get( key ) )
                 if return_data != True:
@@ -404,7 +417,7 @@ class CallbackHandler(BaseHandler):
             self.throw_404()
             return
 
-        if "-----BEGIN PGP MESSAGE-----" in self.request.body:
+        if b"-----BEGIN PGP MESSAGE-----" in self.request.body:
             if owner_user.email_enabled:
                 self.logit( "User " + owner_user.username + " just got a PGP encrypted XSS callback, passing it along." )
                 send_javascript_pgp_encrypted_callback_message( self.request.body, owner_user.email )

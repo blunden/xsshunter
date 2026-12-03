@@ -1,4 +1,4 @@
-from initiate_database import *
+from .initiate_database import *
 import binascii
 import bcrypt
 import os
@@ -22,7 +22,7 @@ class Injection(Base):
     correlated_request = Column(Text())
 
     def generate_injection_id( self ):
-        self.id = binascii.hexlify(os.urandom(50))
+        self.id = binascii.hexlify(os.urandom(50)).decode( 'utf-8' )
 
     def get_injection_blob( self ):
         exposed_attributes = [ "id", "vulnerable_page", "victim_ip", "referer", "user_agent", "cookies", "dom", "origin", "screenshot", "injection_timestamp", "correlated_request", "browser_time" ]

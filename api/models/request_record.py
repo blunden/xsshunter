@@ -1,4 +1,4 @@
-from initiate_database import *
+from .initiate_database import *
 import binascii
 import bcrypt
 import time
@@ -18,7 +18,7 @@ class InjectionRequest(Base):
         self.timestamp = int( time.time() )
 
     def generate_injection_id( self ):
-        self.id = binascii.hexlify(os.urandom(50))
+        self.id = binascii.hexlify(os.urandom(50)).decode( 'utf-8' )
 
     def get_injection_blob( self ):
         exposed_attributes = [ "request", "injection_key" ]

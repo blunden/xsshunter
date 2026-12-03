@@ -1,5 +1,5 @@
-from initiate_database import *
-from urlparse import urlparse
+from .initiate_database import *
+from urllib.parse import urlparse
 import binascii
 import bcrypt
 import os
@@ -123,22 +123,22 @@ class User(Base):
         return return_dict
 
     def generate_user_id( self ):
-        self.id = binascii.hexlify(os.urandom(50))
+        self.id = binascii.hexlify(os.urandom(50)).decode( 'utf-8' )
 
     def generate_password_reset_key( self ):
-        self.password_reset_token = binascii.hexlify(os.urandom(60))
+        self.password_reset_token = binascii.hexlify(os.urandom(60)).decode( 'utf-8' )
 
     def generate_owner_correlation_key( self ):
-        self.owner_correlation_key = binascii.hexlify(os.urandom(50))
+        self.owner_correlation_key = binascii.hexlify(os.urandom(50)).decode( 'utf-8' )
 
     def compare_password( self, in_password ):
-        return ( bcrypt.hashpw( str( in_password.encode( 'utf-8' ) ), str( self.password.encode( 'utf-8' ) ) ) == self.password )
+        return bcrypt.checkpw( in_password.encode( 'utf-8' ), self.password.encode( 'utf-8' ) )
 
     def update( self ):
         session.commit()
 
     def _get_bcrypt_hash( self, input_string ):
-        return bcrypt.hashpw( str( input_string ), bcrypt.gensalt( 10 ) )
+       return bcrypt.hashpw( input_string.encode( 'utf-8' ), bcrypt.gensalt( 10 ) ).decode( 'utf-8' )
 
     def __str__(self):
         return self.username + " - ( " + self.full_name + " )"
