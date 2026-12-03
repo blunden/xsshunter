@@ -4,7 +4,7 @@ bcrypt
 certifi
 cffi
 dnspython
-psycopg2-binary
+psycopg2-binary<2.1
 pycparser
 requests
 six
